@@ -1,0 +1,16 @@
+{
+  "name": "Shelf — offline audiobooks",
+  "short_name": "Shelf",
+  "description": "Download audiobooks and listen offline.",
+  "start_url": "./#library",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#6e1b28",
+  "theme_color": "#6e1b28",
+  "icons": [
+    {"src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png"},
+    {"src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+    {"src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml"}
+  ]
+}

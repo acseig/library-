@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Shelf — offline audiobooks</title>
+<meta name="description" content="A personal audiobook library. Download free LibriVox audiobooks or import your own files, and listen offline.">
+<meta name="theme-color" content="#6e1b28">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,600;7..72,700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="5" y="4" width="6" height="24" rx="1"/><rect x="13" y="7" width="6" height="21" rx="1"/><rect x="21.5" y="5" width="6" height="23" rx="1" transform="rotate(8 24.5 16.5)"/></svg>
+    <span>Shelf</span>
+  </div>
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-view="library" aria-selected="true">Library</button>
+    <button role="tab" data-view="discover">Find books</button>
+    <button role="tab" data-view="import">Add files</button>
+  </nav>
+  <span id="net" class="net" hidden>Offline</span>
+</header>
+
+<main>
+  <!-- LIBRARY -->
+  <section id="view-library" class="view">
+    <div class="hero" id="continue" hidden></div>
+    <div class="bar">
+      <h1>Your library</h1>
+      <div class="tools">
+        <input id="lib-q" type="search" placeholder="Filter by title or author" aria-label="Filter library">
+        <select id="lib-sort" aria-label="Sort library">
+          <option value="recent">Recently played</option>
+          <option value="added">Recently added</option>
+          <option value="title">Title</option>
+          <option value="author">Author</option>
+        </select>
+      </div>
+    </div>
+    <div id="lib-grid" class="grid"></div>
+    <p id="lib-empty" class="empty" hidden>Nothing here yet. Find a free audiobook under <b>Find books</b>, or add audio files you already own under <b>Add files</b>.</p>
+    <p id="storage" class="small"></p>
+  </section>
+
+  <!-- DISCOVER -->
+  <section id="view-discover" class="view" hidden>
+    <div class="bar">
+      <h1>Find free audiobooks</h1>
+      <form id="search-form" class="tools">
+        <input id="search-q" type="search" placeholder="Title or author, e.g. Jane Austen" aria-label="Search LibriVox">
+        <button class="btn primary" type="submit">Search</button>
+      </form>
+    </div>
+    <p class="small">Public-domain recordings from LibriVox, served by the Internet Archive. Downloads are saved on this device for offline listening.</p>
+    <div id="results" class="list"></div>
+  </section>
+
+  <!-- IMPORT -->
+  <section id="view-import" class="view" hidden>
+    <div class="bar"><h1>Add your own audiobook</h1></div>
+    <form id="import-form" class="card form">
+      <label class="drop" id="drop">
+        <input id="imp-files" type="file" accept="audio/*,.m4b,.mp3,.m4a,.ogg,.opus,.aac,.flac,.wav" multiple>
+        <strong>Choose audio files</strong>
+        <span>or drop them here. MP3, M4B, M4A, OGG, FLAC. Several files become chapters, sorted by name.</span>
+      </label>
+      <ul id="imp-list" class="filelist"></ul>
+      <div class="row2">
+        <label>Title<input id="imp-title" required></label>
+        <label>Author<input id="imp-author"></label>
+      </div>
+      <label class="coverpick">Cover image (optional)<input id="imp-cover" type="file" accept="image/*"></label>
+      <button class="btn primary" type="submit">Add to library</button>
+    </form>
+    <div class="card form">
+      <h2>Add from a link</h2>
+      <p class="small">A direct link to an audio file, or an Internet Archive item page such as archive.org/details/…</p>
+      <form id="url-form" class="tools">
+        <input id="url-in" type="url" placeholder="https://" aria-label="Audio or archive.org link" required>
+        <button class="btn" type="submit">Fetch</button>
+      </form>
+    </div>
+  </section>
+</main>
+
+<!-- MINI PLAYER -->
+<div id="mini" class="mini" hidden>
+  <button id="mini-open" class="mini-info" aria-label="Open player">
+    <img id="mini-cover" alt="">
+    <span><b id="mini-title"></b><small id="mini-sub"></small></span>
+  </button>
+  <button id="mini-back" class="ib" aria-label="Back 15 seconds"><svg viewBox="0 0 24 24"><path d="M12 5V2L7 6l5 4V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z"/><text x="12" y="16.5" font-size="6.5" text-anchor="middle" font-family="Inter" font-weight="600">15</text></svg></button>
+  <button id="mini-play" class="ib big" aria-label="Play"></button>
+  <div class="mini-prog"><i id="mini-bar"></i></div>
+</div>
+
+<!-- FULL PLAYER -->
+<div id="player" class="player" hidden role="dialog" aria-modal="true" aria-label="Player">
+  <div class="p-top">
+    <button id="p-close" class="ib" aria-label="Close player"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2"/></svg></button>
+    <span class="small">Now playing</span>
+    <button id="p-chapters-btn" class="ib" aria-label="Chapters and bookmarks"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10" stroke="currentColor" stroke-width="2" fill="none"/></svg></button>
+  </div>
+  <div class="p-body">
+    <img id="p-cover" class="p-cover" alt="">
+    <div class="p-meta">
+      <h2 id="p-title"></h2>
+      <p id="p-author"></p>
+      <p id="p-chapter" class="chap"></p>
+    </div>
+    <input id="p-seek" type="range" min="0" max="1000" value="0" aria-label="Position in chapter">
+    <div class="times"><span id="p-cur">0:00</span><span id="p-left">-0:00</span></div>
+    <p id="p-booktime" class="small center"></p>
+    <div class="controls">
+      <button id="p-prev" class="ib" aria-label="Previous chapter"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
+      <button id="p-back" class="ib" aria-label="Back 15 seconds"><svg viewBox="0 0 24 24"><path d="M12 5V2L7 6l5 4V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z"/><text x="12" y="16.5" font-size="6.5" text-anchor="middle" font-family="Inter" font-weight="600">15</text></svg></button>
+      <button id="p-play" class="ib huge" aria-label="Play"></button>
+      <button id="p-fwd" class="ib" aria-label="Forward 30 seconds"><svg viewBox="0 0 24 24"><path d="M12 5V2l5 4-5 4V7a6 6 0 1 0 6 6h2a8 8 0 1 1-8-8z"/><text x="12" y="16.5" font-size="6.5" text-anchor="middle" font-family="Inter" font-weight="600">30</text></svg></button>
+      <button id="p-next" class="ib" aria-label="Next chapter"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
+    </div>
+    <div class="extras">
+      <button id="p-speed" class="chip">1×</button>
+      <button id="p-sleep" class="chip">Sleep</button>
+      <button id="p-mark" class="chip">Bookmark</button>
+    </div>
+  </div>
+  <div id="p-sheet" class="sheet" hidden>
+    <div class="sheet-tabs">
+      <button data-sheet="chapters" aria-selected="true">Chapters</button>
+      <button data-sheet="marks">Bookmarks</button>
+    </div>
+    <ol id="p-chapters" class="chapters"></ol>
+    <ul id="p-marks" class="chapters" hidden></ul>
+  </div>
+</div>
+
+<!-- DIALOG -->
+<div id="dlg" class="dlg" hidden>
+  <div class="dlg-box" role="dialog" aria-modal="true" aria-labelledby="dlg-t">
+    <h3 id="dlg-t"></h3>
+    <div id="dlg-body"></div>
+    <div id="dlg-btns" class="dlg-btns"></div>
+  </div>
+</div>
+<div id="toast" class="toast" role="status" hidden></div>
+
+<audio id="audio" preload="auto"></audio>
+<script src="app.js"></script>
+</body>
+</html>
