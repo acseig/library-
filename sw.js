@@ -1,5 +1,5 @@
 // Keeps the app itself available offline. Audiobook audio lives in IndexedDB, not here.
-const CACHE = 'shelf-v1';
+const CACHE = 'shelf-v2';
 const SHELL = ['./', 'index.html', 'app.js', 'style.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
@@ -16,11 +16,16 @@ self.addEventListener('fetch', e => {
   const fonts = /^fonts\.(googleapis|gstatic)\.com$/.test(url.hostname);
   if (!own && !fonts) return; // archive.org etc. go straight to the network
   if (req.headers.has('range')) return;
-  // stale-while-revalidate: answer from cache at once, refresh it in the background
+  // app files: network first so updates arrive at once, cache when offline; fonts: cache first
   e.respondWith(caches.open(CACHE).then(async c => {
-    const hit = await c.match(req, {ignoreSearch: own}) || (req.mode === 'navigate' ? await c.match('index.html') : null);
-    const net = fetch(req).then(r => { if (r.ok || r.type === 'opaque') c.put(req, r.clone()); return r; }).catch(() => hit);
-    if (hit) { e.waitUntil(net); return hit; }
-    return net.then(r => r || new Response('Offline', {status: 503}));
+    const cached = async () => await c.match(req, {ignoreSearch: own}) || (req.mode === 'navigate' ? await c.match('index.html') : null);
+    if (fonts) { const hit = await cached(); if (hit) return hit; }
+    try {
+      const r = await fetch(req, own ? {cache: 'no-cache'} : undefined);
+      if (r.ok || r.type === 'opaque') c.put(req, r.clone());
+      return r;
+    } catch {
+      return await cached() || new Response('Offline', {status: 503});
+    }
   }));
 });

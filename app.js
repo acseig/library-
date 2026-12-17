@@ -572,7 +572,7 @@ function renderLibraryIfVisible() { if (visible('library')) renderLibrary(); }
 function renderAll() { if (visible('library')) renderLibrary(); if (visible('discover') && lastResults.length) renderResults(); }
 
 document.querySelector('.tabs').addEventListener('click', e => { const b = e.target.closest('[data-view]'); if (b) go(b.dataset.view); });
-addEventListener('hashchange', () => go(location.hash.slice(1)));
+addEventListener('hashchange', () => { if (!location.hash.startsWith('#add=')) go(location.hash.slice(1)); else location.reload(); });
 $('lib-q').addEventListener('input', renderLibrary);
 $('lib-sort').addEventListener('change', () => { try { localStorage.setItem('shelf-sort', $('lib-sort').value); } catch {} renderLibrary(); });
 $('search-form').addEventListener('submit', e => { e.preventDefault(); search($('search-q').value); });
@@ -651,11 +651,19 @@ addEventListener('online', netState); addEventListener('offline', netState);
   paintPlayIcon();
   try { await loadLibrary(); }
   catch { $('lib-empty').hidden = false; $('lib-empty').textContent = 'This browser is blocking storage (private browsing?), so books can’t be saved here.'; }
-  go(location.hash.slice(1) || 'library');
+  // one-tap add: …/#add=<archive.org identifier>
+  const add = location.hash.match(/^#add=([\w.\-]+)$/);
+  go(add ? 'library' : location.hash.slice(1) || 'library');
+  if (add) {
+    const id = add[1], have = library.find(b => b.id === 'ia:' + id);
+    if (have) toast(`“${have.title}” is already in your library`);
+    else if (!navigator.onLine) toast('Connect to the internet to add this book');
+    else { toast('Adding book to your library…'); addFromArchive(id).then(renderAll); }
+  }
   const last = library.filter(b => b.played && !b.done).sort((a, b) => b.played - a.played)[0];
   if (last) { cur = last; await loadTrack(last, last.pos.t, last.pos.s, false); }
   // resume downloads that were interrupted by closing the app
   if (navigator.onLine) for (const b of library) if ((b.got || 0) < b.tracks.length && b.tracks[0]?.url && b.resume !== false) download(b);
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).catch(() => {});
 })();
 }
