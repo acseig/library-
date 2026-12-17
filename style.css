@@ -47,6 +47,10 @@ input[type=search],input[type=url]{min-width:min(280px,100%);flex:1}
 .btn.danger{color:#c0392b}
 .btn:disabled{opacity:.5;cursor:default}
 
+/* storage warning */
+.warn{display:grid;gap:8px;background:light-dark(#fff4d6,#3a2c07);color:var(--ink);border:1px solid var(--acc);border-radius:var(--r);padding:14px 16px;margin-bottom:20px;font-size:15px}
+.warn .btn{justify-self:start;min-height:40px}
+
 /* continue hero */
 .hero{display:grid;grid-template-columns:auto minmax(0,1fr);gap:20px;align-items:center;background:var(--cloth);color:var(--on);
   border-radius:var(--r);padding:20px;margin-bottom:28px}

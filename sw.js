@@ -1,5 +1,5 @@
 // Keeps the app itself available offline. Audiobook audio lives in IndexedDB, not here.
-const CACHE = 'shelf-v2';
+const CACHE = 'shelf-v3';
 const SHELL = ['./', 'index.html', 'app.js', 'style.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
@@ -21,7 +21,8 @@ self.addEventListener('fetch', e => {
     const cached = async () => await c.match(req, {ignoreSearch: own}) || (req.mode === 'navigate' ? await c.match('index.html') : null);
     if (fonts) { const hit = await cached(); if (hit) return hit; }
     try {
-      const r = await fetch(req, own ? {cache: 'no-cache'} : undefined);
+      // a navigation request can't be re-fetched with options, so fetch its URL instead
+      const r = own ? await fetch(req.url, {cache: 'no-cache', credentials: 'same-origin'}) : await fetch(req);
       if (r.ok || r.type === 'opaque') c.put(req, r.clone());
       return r;
     } catch {

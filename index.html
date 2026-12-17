@@ -33,6 +33,11 @@
 <main>
   <!-- LIBRARY -->
   <section id="view-library" class="view">
+    <div id="warn" class="warn" hidden>
+      <b>Books saved here might not stay.</b> You’re using Shelf in a browser window. A link opened inside another app (like Claude or Messages) uses a temporary browser that can erase books when it closes, and on iPhone the Home Screen app keeps its own separate library.
+      <span>To keep books: open this page in Safari or Chrome, add it to your Home Screen, then open Shelf from the Home Screen and add books there (Add files → Add from a link).</span>
+      <button class="btn" type="button" id="warn-x">Got it</button>
+    </div>
     <div class="hero" id="continue" hidden></div>
     <div class="bar">
       <h1>Your library</h1>
@@ -85,7 +90,7 @@
       <h2>Add from a link</h2>
       <p class="small">A direct link to an audio file, or an Internet Archive item page such as archive.org/details/…</p>
       <form id="url-form" class="tools">
-        <input id="url-in" type="url" placeholder="https://" aria-label="Audio or archive.org link" required>
+        <input id="url-in" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://archive.org/details/…" aria-label="Audio or archive.org link" required>
         <button class="btn" type="submit">Fetch</button>
       </form>
     </div>

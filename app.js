@@ -164,7 +164,7 @@ async function iaItem(id) {
 }
 async function fetchBlob(url, signal, onp) {
   const r = await fetch(url, {signal});
-  if (!r.ok) throw new Error('Download failed (' + r.status + ')');
+  if (!r.ok) throw Object.assign(new Error('Download failed (' + r.status + ')'), {status: r.status});
   const total = +r.headers.get('content-length') || 0;
   if (!r.body || !total) return r.blob();
   const reader = r.body.getReader(); const chunks = []; let got = 0;
@@ -208,8 +208,17 @@ async function download(b) {
     let got = 0;
     for (let i = 0; i < b.tracks.length; i++) {
       if (await DB.hasFile(key(b.id, i))) { got++; continue; }
-      job.frac = 0;
-      const blob = await fetchBlob(b.tracks[i].url, job.ctrl.signal, f => { job.frac = f; queuePaint(); });
+      let blob;
+      for (let tries = 1; ; tries++) {
+        job.frac = 0;
+        try { blob = await fetchBlob(b.tracks[i].url, job.ctrl.signal, f => { job.frac = f; queuePaint(); }); break; }
+        catch (e) {
+          // give up at once on a pause or a missing file; otherwise retry a few times
+          if (e.name === 'AbortError' || (e.status >= 400 && e.status < 500) || tries >= 4) throw e;
+          await new Promise(r => setTimeout(r, 1500 * tries));
+          if (job.ctrl.signal.aborted) throw new DOMException('Paused', 'AbortError');
+        }
+      }
       await DB.putFile(key(b.id, i), blob);
       b.got = ++got; job.frac = 0;
       await DB.put(b); queuePaint();
@@ -217,11 +226,17 @@ async function download(b) {
     b.got = got; await DB.put(b);
     toast(`“${b.title}” is ready to play offline`);
   } catch (e) {
-    if (e.name === 'AbortError') toast('Download paused — resume it from the book’s menu');
-    else toast(navigator.onLine ? `Download stopped: ${e.message}` : 'You went offline. Resume the download when you’re back online.', 5000);
+    if (e.name === 'AbortError') { if (b.resume === false) toast('Download paused — resume it from the book’s menu'); }
+    else if (e.name === 'QuotaExceededError' || /quota/i.test(e.message)) toast('Your device is out of space for downloads. Free up space, then tap the book’s ⋯ menu → Download the rest.', 7000);
+    else if (!document.hidden) toast(navigator.onLine ? `Download interrupted (${e.message}). It will continue automatically.` : 'You went offline. The download will continue when you’re back online.', 5000);
   } finally {
     jobs.delete(b.id); renderAll();
   }
+}
+// restart any unfinished downloads (on launch, when back online, when the app comes back to the screen)
+function resumeDownloads() {
+  if (!navigator.onLine) return;
+  for (const b of library) if ((b.got || 0) < b.tracks.length && b.tracks[0]?.url && b.resume !== false) download(b);
 }
 
 /* ---------------- library ---------------- */
@@ -296,7 +311,7 @@ async function bookMenu(b) {
     if (cur?.id === b.id) { A.pause(); A.removeAttribute('src'); cur = null; $('mini').hidden = true; closePlayer(); }
     await DB.remove(b.id);
     URL.revokeObjectURL(coverUrls.get(b.id) || ''); coverUrls.delete(b.id);
-    await loadLibrary(); renderAll(); toast('Deleted');
+    library = library.filter(x => x.id !== b.id); renderAll(); toast('Deleted');
   }
 }
 
@@ -401,6 +416,7 @@ async function importBook(e) {
 async function addFromUrl(e) {
   e.preventDefault();
   const raw = $('url-in').value.trim();
+  if (/^[\w.\-]+$/.test(raw) && !raw.includes('..')) { const b = await addFromArchive(raw); if (b) { $('url-form').reset(); go('library'); } return; }
   let u; try { u = new URL(raw); } catch { toast('That isn’t a valid link'); return; }
   const m = u.hostname.endsWith('archive.org') && u.pathname.match(/^\/(?:details|download|metadata)\/([^/]+)/);
   if (m) { const b = await addFromArchive(decodeURIComponent(m[1])); if (b) { $('url-form').reset(); go('library'); } return; }
@@ -419,18 +435,21 @@ let cur = null, curSrc = '', lastSave = 0, pausedAt = 0;
 const SPEEDS = [0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
 let sleep = {mode: null, at: 0};
 
+let loadSeq = 0;
 async function play(b, open) {
   if (cur?.id === b.id && A.src) { if (open) openPlayer(); if (A.paused) A.play().catch(() => {}); return; }
   if (b.done) { b.done = false; b.pos = {t: 0, s: 0}; }
   if (await loadTrack(b, b.pos?.t || 0, b.pos?.s || 0, true) && open) openPlayer();
 }
-async function loadTrack(b, t, s, autoplay) {
+async function loadTrack(b, t, s, autoplay, quiet) {
   const tr = b.tracks[t]; if (!tr) return false;
+  const seq = ++loadSeq;
   const blob = await DB.file(key(b.id, t));
+  if (seq !== loadSeq) return false; // a newer chapter was picked meanwhile
   let src;
   if (blob) src = URL.createObjectURL(blob);
   else if (tr.url && navigator.onLine) src = tr.url;
-  else { toast(tr.url ? 'This chapter isn’t downloaded yet and you’re offline' : 'This chapter is missing'); return false; }
+  else { if (!quiet) toast(tr.url ? 'This chapter isn’t downloaded yet and you’re offline' : 'This chapter is missing'); return false; }
   if (curSrc.startsWith('blob:')) URL.revokeObjectURL(curSrc);
   if (cur && cur.id !== b.id) await save(true);
   cur = b; curSrc = src;
@@ -438,6 +457,7 @@ async function loadTrack(b, t, s, autoplay) {
   A.src = src;
   A.defaultPlaybackRate = A.playbackRate = b.speed || 1;
   A.addEventListener('loadedmetadata', () => {
+    if (seq !== loadSeq) return;
     if (s > 0 && s < A.duration - 1) A.currentTime = s;
     if (isFinite(A.duration) && Math.abs((tr.dur || 0) - A.duration) > 1) { tr.dur = A.duration; save(true); }
     paintTime();
@@ -638,11 +658,21 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'ArrowRight') skip(30);
   else if (e.key === 'Escape' && !$('player').hidden) closePlayer();
 });
-document.addEventListener('visibilitychange', () => { if (document.hidden) save(true); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) save(true); else resumeDownloads(); });
 addEventListener('pagehide', () => save(true));
 
 function netState() { $('net').hidden = navigator.onLine; }
-addEventListener('online', netState); addEventListener('offline', netState);
+addEventListener('online', () => { netState(); resumeDownloads(); }); addEventListener('offline', netState);
+const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+async function storageWarning() {
+  const mobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.userAgent));
+  if (standalone || !mobile) return;
+  let persisted = false; try { persisted = await navigator.storage?.persisted?.(); } catch {}
+  if (persisted) return;
+  try { if (localStorage.getItem('shelf-warned')) return; } catch {}
+  $('warn').hidden = false;
+}
+$('warn-x').onclick = () => { $('warn').hidden = true; try { localStorage.setItem('shelf-warned', '1'); } catch {} };
 
 /* ---------------- start ---------------- */
 (async () => {
@@ -661,9 +691,10 @@ addEventListener('online', netState); addEventListener('offline', netState);
     else { toast('Adding book to your library…'); addFromArchive(id).then(renderAll); }
   }
   const last = library.filter(b => b.played && !b.done).sort((a, b) => b.played - a.played)[0];
-  if (last) { cur = last; await loadTrack(last, last.pos.t, last.pos.s, false); }
-  // resume downloads that were interrupted by closing the app
-  if (navigator.onLine) for (const b of library) if ((b.got || 0) < b.tracks.length && b.tracks[0]?.url && b.resume !== false) download(b);
+  if (last) await loadTrack(last, last.pos.t, last.pos.s, false, true);
+  resumeDownloads();
+  storageWarning();
+  if (library.length) navigator.storage?.persist?.().catch(() => {});
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).catch(() => {});
 })();
 }
