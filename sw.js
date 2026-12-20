@@ -1,6 +1,7 @@
 // Keeps the app itself available offline. Audiobook audio lives in IndexedDB, not here.
-const CACHE = 'shelf-v3';
-const SHELL = ['./', 'index.html', 'app.js', 'style.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
+const CACHE = 'shelf-v4';
+const SHELL = ['./', 'index.html', 'app.js', 'reader.js', 'style.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
+  'vendor/pdf.min.js', 'vendor/pdf.worker.min.js', 'vendor/epub.min.js', 'vendor/jszip.min.js'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

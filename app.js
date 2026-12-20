@@ -38,6 +38,7 @@ const DB = (() => {
     file: k => tx('files', 'readonly', s => s.get(k)),
     putFile: (k, blob) => tx('files', 'readwrite', s => s.put(blob, k)),
     hasFile: k => tx('files', 'readonly', s => s.count(k)),
+    delFile: k => tx('files', 'readwrite', s => s.delete(k)),
     remove: async id => {
       await tx('files', 'readwrite', s => s.delete(IDBKeyRange.bound(id + '/', id + '/\uffff')));
       await tx('books', 'readwrite', s => s.delete(id));
@@ -143,7 +144,8 @@ async function iaItem(id) {
   let list = pick(['64Kbps MP3']);
   if (!list.length) list = pick(['VBR MP3', '128Kbps MP3', 'MP3']);
   if (!list.length) list = files.filter(f => /\.(mp3|m4a|m4b|ogg|opus|aac|flac)$/i.test(f.name) && f.source === 'original');
-  if (!list.length) throw new Error('No audio files in that item');
+  const docFile = list.length ? null : pickDoc(files);
+  if (!list.length && !docFile) throw new Error('No audio or ebook files in that item');
   const trackNo = f => parseInt(String(f.track || '').split('/')[0], 10);
   list.sort((a, b) => (trackNo(a) || 0) - (trackNo(b) || 0) || natural(a.name, b.name));
   const m = j.metadata || {};
@@ -159,9 +161,20 @@ async function iaItem(id) {
       size: +f.size || 0,
       url: `${IA}/download/${encodeURIComponent(id)}/${f.name.split('/').map(encodeURIComponent).join('/')}`
     })),
+    doc: docFile ? docFromIA(id, docFile) : undefined,
     pos: {t: 0, s: 0}, got: 0, marks: [], speed: 1, added: Date.now(), played: 0
   };
 }
+// ebooks: EPUB first, then PDF, then plain text; originals before converted copies; skip huge files
+const docFormat = name => (String(name).match(/\.(epub|pdf|txt)$/i) || [])[1]?.toLowerCase() || null;
+function pickDoc(files) {
+  const docs = files.filter(f => docFormat(f.name));
+  const score = f => (f.source === 'original' ? 0 : 10) + ({epub: 0, pdf: 1, txt: 2}[docFormat(f.name)]) +
+    (/_djvu\.txt$/i.test(f.name) ? 5 : 0) + ((+f.size || 0) > 60e6 ? 30 : 0);
+  return docs.sort((a, b) => score(a) - score(b))[0] || null;
+}
+const docFromIA = (id, f) => ({format: docFormat(f.name), name: f.name, size: +f.size || 0,
+  url: `${IA}/download/${encodeURIComponent(id)}/${f.name.split('/').map(encodeURIComponent).join('/')}`, saved: false, pos: null, pct: 0});
 async function fetchBlob(url, signal, onp) {
   const r = await fetch(url, {signal});
   if (!r.ok) throw Object.assign(new Error('Download failed (' + r.status + ')'), {status: r.status});
@@ -182,21 +195,37 @@ async function fetchCover(url) {
 
 /* ---------------- downloads ---------------- */
 const jobs = new Map();
+const units = b => b.tracks.length + (b.doc?.url ? 1 : 0);
+const savedUnits = b => (b.got || 0) + (b.doc?.url && b.doc.saved ? 1 : 0);
+const needsDownload = b => ((b.got || 0) < b.tracks.length && !!b.tracks[0]?.url) || (!!b.doc?.url && !b.doc.saved);
 function jobPct(b) {
   const j = jobs.get(b.id); if (!j) return null;
-  return Math.round(((b.got || 0) + j.frac) / b.tracks.length * 100);
+  return Math.round((savedUnits(b) + j.frac) / Math.max(1, units(b)) * 100);
 }
 function paintJobs() {
   for (const el of document.querySelectorAll('[data-job]')) {
     const b = library.find(x => x.id === el.dataset.job); if (!b) continue;
     const p = jobPct(b);
-    if (el.tagName === 'I') el.style.width = (p ?? Math.round((b.got || 0) / b.tracks.length * 100)) + '%';
+    if (el.tagName === 'I') el.style.width = (p ?? Math.round(savedUnits(b) / Math.max(1, units(b)) * 100)) + '%';
     else if (p != null) el.textContent = `Saving ${p}%`;
   }
 }
 let paintQueued = false;
 const queuePaint = () => { if (!paintQueued) { paintQueued = true; requestAnimationFrame(() => { paintQueued = false; paintJobs(); }); } };
 
+async function fetchRetry(url, job) {
+  for (let tries = 1; ; tries++) {
+    job.frac = 0;
+    try { return await fetchBlob(url, job.ctrl.signal, f => { job.frac = f; queuePaint(); }); }
+    catch (e) {
+      // give up at once on a pause or a missing file; otherwise retry a few times
+      if (e.name === 'AbortError' || (e.status >= 400 && e.status < 500) || tries >= 4) throw e;
+      await new Promise(r => setTimeout(r, 1500 * tries));
+      if (job.ctrl.signal.aborted) throw new DOMException('Paused', 'AbortError');
+    }
+  }
+}
+const docKey = id => id + '/doc';
 async function download(b) {
   if (jobs.has(b.id)) return;
   const job = {ctrl: new AbortController(), frac: 0};
@@ -208,23 +237,22 @@ async function download(b) {
     let got = 0;
     for (let i = 0; i < b.tracks.length; i++) {
       if (await DB.hasFile(key(b.id, i))) { got++; continue; }
-      let blob;
-      for (let tries = 1; ; tries++) {
-        job.frac = 0;
-        try { blob = await fetchBlob(b.tracks[i].url, job.ctrl.signal, f => { job.frac = f; queuePaint(); }); break; }
-        catch (e) {
-          // give up at once on a pause or a missing file; otherwise retry a few times
-          if (e.name === 'AbortError' || (e.status >= 400 && e.status < 500) || tries >= 4) throw e;
-          await new Promise(r => setTimeout(r, 1500 * tries));
-          if (job.ctrl.signal.aborted) throw new DOMException('Paused', 'AbortError');
-        }
-      }
+      const blob = await fetchRetry(b.tracks[i].url, job);
       await DB.putFile(key(b.id, i), blob);
       b.got = ++got; job.frac = 0;
       await DB.put(b); queuePaint();
     }
-    b.got = got; await DB.put(b);
-    toast(`“${b.title}” is ready to play offline`);
+    b.got = got;
+    if (b.doc?.url && !b.doc.saved) {
+      if (!(await DB.hasFile(docKey(b.id)))) {
+        const blob = await fetchRetry(b.doc.url, job);
+        await DB.putFile(docKey(b.id), blob);
+        b.doc.size = blob.size;
+      }
+      b.doc.saved = true; job.frac = 0;
+    }
+    await DB.put(b);
+    toast(`“${b.title}” is ready to ${b.tracks.length ? 'play' : 'read'} offline`);
   } catch (e) {
     if (e.name === 'AbortError') { if (b.resume === false) toast('Download paused — resume it from the book’s menu'); }
     else if (e.name === 'QuotaExceededError' || /quota/i.test(e.message)) toast('Your device is out of space for downloads. Free up space, then tap the book’s ⋯ menu → Download the rest.', 7000);
@@ -236,7 +264,7 @@ async function download(b) {
 // restart any unfinished downloads (on launch, when back online, when the app comes back to the screen)
 function resumeDownloads() {
   if (!navigator.onLine) return;
-  for (const b of library) if ((b.got || 0) < b.tracks.length && b.tracks[0]?.url && b.resume !== false) download(b);
+  for (const b of library) if (needsDownload(b) && b.resume !== false) download(b);
 }
 
 /* ---------------- library ---------------- */
@@ -255,15 +283,16 @@ function renderLibrary() {
   list.sort(by[sort]);
   $('lib-empty').hidden = library.length > 0;
   $('lib-grid').innerHTML = list.map(b => {
-    const p = jobPct(b);
-    const missing = b.tracks.length - (b.got || 0);
+    const p = jobPct(b), ebook = !b.tracks.length;
     const badge = p != null ? `<span class="badge" data-job="${esc(b.id)}">Saving ${p}%</span>`
-      : missing ? `<span class="badge">${b.got || 0}/${b.tracks.length} saved</span>`
+      : needsDownload(b) ? `<span class="badge">${savedUnits(b)}/${units(b)} saved</span>`
       : b.done ? '<span class="badge">Finished</span>' : '';
-    const pr = p != null ? `<i data-job="${esc(b.id)}" style="width:${p}%;background:#fff"></i>` : `<i style="width:${Math.round(progress(b) * 100)}%"></i>`;
+    const kind = ebook ? '<span class="kind">Ebook</span>' : b.doc ? '<span class="kind">Audio + ebook</span>' : '';
+    const pct = ebook ? (b.doc?.pct || 0) : progress(b);
+    const pr = p != null ? `<i data-job="${esc(b.id)}" style="width:${p}%;background:#fff"></i>` : `<i style="width:${Math.round(pct * 100)}%"></i>`;
     return `<div class="book">
-      <button class="open" data-play="${esc(b.id)}" aria-label="Play ${esc(b.title)}">
-        <span class="cv"><img src="${coverURL(b)}" alt="" loading="lazy">${badge}<span class="pb">${pr}</span></span>
+      <button class="open" data-play="${esc(b.id)}" aria-label="${ebook ? 'Read' : 'Play'} ${esc(b.title)}">
+        <span class="cv"><img src="${coverURL(b)}" alt="" loading="lazy">${badge}${kind}<span class="pb">${pr}</span></span>
         <b>${esc(b.title)}</b><small>${esc(b.author || 'Unknown author')}</small>
       </button>
       <button class="more" data-more="${esc(b.id)}" aria-label="Options for ${esc(b.title)}">⋯</button>
@@ -292,15 +321,28 @@ async function renderStorage() {
     (persisted ? ' Storage is marked persistent, so the browser won’t clear it on its own.' : ' Tip: install Shelf to your home screen so the browser keeps your downloads.');
 }
 async function bookMenu(b) {
-  const p = jobs.has(b.id), missing = b.tracks.length - (b.got || 0);
-  const info = `<p class="small" style="margin:0">${esc(b.author || 'Unknown author')} · ${b.tracks.length} chapter${b.tracks.length === 1 ? '' : 's'}${totalDur(b) ? ' · ' + fmtLong(totalDur(b)) : ''} · ${b.got || 0} saved offline</p>${b.desc ? `<p class="small" style="max-height:140px;overflow:auto">${esc(b.desc)}</p>` : ''}`;
-  const btns = [{label: 'Play', cls: 'primary', val: 'play'}];
+  const p = jobs.has(b.id), n = b.tracks.length;
+  const parts = [esc(b.author || 'Unknown author')];
+  if (n) parts.push(`${n} chapter${n === 1 ? '' : 's'}${totalDur(b) ? ' · ' + fmtLong(totalDur(b)) : ''}`, `${b.got || 0} saved offline`);
+  if (b.doc) parts.push(`${b.doc.format.toUpperCase()} ebook${b.doc.size ? ' · ' + fmtBytes(b.doc.size) : ''}${b.doc.url && !b.doc.saved ? ' (not downloaded yet)' : ''}`);
+  const info = `<p class="small" style="margin:0">${parts.join(' · ')}</p>${b.desc ? `<p class="small" style="max-height:140px;overflow:auto">${esc(b.desc)}</p>` : ''}`;
+  const btns = [];
+  if (n) btns.push({label: 'Play', cls: 'primary', val: 'play'});
+  if (b.doc) btns.push({label: 'Read', cls: n ? '' : 'primary', val: 'read'});
   if (p) btns.push({label: 'Pause download', val: 'pause'});
-  else if (missing && b.tracks[0].url) btns.push({label: 'Download the rest', val: 'resume'});
-  btns.push({label: b.done ? 'Mark as unfinished' : 'Mark as finished', val: 'done'});
+  else if (needsDownload(b)) btns.push({label: 'Download the rest', val: 'resume'});
+  if (n) btns.push({label: b.doc ? 'Replace ebook' : 'Attach ebook', val: 'attach'});
+  if (n && b.doc) btns.push({label: 'Remove ebook', val: 'rmdoc'});
+  if (n) btns.push({label: b.done ? 'Mark as unfinished' : 'Mark as finished', val: 'done'});
   btns.push({label: 'Delete', cls: 'danger', val: 'delete'});
   const v = await ask(b.title, info, btns);
   if (v === 'play') play(b, true);
+  if (v === 'read') openReader(b);
+  if (v === 'attach') attachDoc(b);
+  if (v === 'rmdoc') {
+    if (!(await ask('Remove the ebook?', `<p>The ebook attached to “${esc(b.title)}” will be deleted from this device. The audiobook stays.</p>`, [{label: 'Cancel', val: false}, {label: 'Remove', cls: 'primary', val: true}]))) return;
+    await DB.delFile(docKey(b.id)); delete b.doc; await DB.put(b); renderAll(); toast('Ebook removed');
+  }
   if (v === 'pause') { b.resume = false; jobs.get(b.id)?.ctrl.abort(); await DB.put(b); }
   if (v === 'resume') download(b);
   if (v === 'done') { b.done = !b.done; if (!b.done) b.pos = {t: 0, s: 0}; await DB.put(b); renderAll(); }
@@ -313,6 +355,51 @@ async function bookMenu(b) {
     URL.revokeObjectURL(coverUrls.get(b.id) || ''); coverUrls.delete(b.id);
     library = library.filter(x => x.id !== b.id); renderAll(); toast('Deleted');
   }
+}
+
+/* ---------------- ebooks ---------------- */
+const isDoc = f => !!docFormat(f.name) || /^(application\/(pdf|epub\+zip)|text\/plain)$/.test(f.type);
+const fileFormat = f => docFormat(f.name) || {'application/pdf': 'pdf', 'application/epub+zip': 'epub', 'text/plain': 'txt'}[f.type];
+async function storeDoc(b, f) {
+  await DB.putFile(docKey(b.id), f.slice(0, f.size, f.type));
+  b.doc = {format: fileFormat(f), name: f.name, size: f.size, saved: true, pos: null, pct: 0};
+}
+async function docFromLink(raw) {
+  let u; try { u = new URL(raw.includes('://') ? raw : IA + '/details/' + raw); } catch { throw new Error('That isn’t a valid link'); }
+  const m = u.hostname.endsWith('archive.org') && u.pathname.match(/^\/(?:details|download|metadata)\/([^/]+)\/?$/);
+  if (m) {
+    const id = decodeURIComponent(m[1]);
+    const r = await fetch(`${IA}/metadata/${encodeURIComponent(id)}`);
+    const j = r.ok ? await r.json() : {};
+    const f = j.files && pickDoc(j.files);
+    if (!f) throw new Error('No EPUB, PDF or TXT file in that item');
+    return docFromIA(id, f);
+  }
+  const format = docFormat(u.pathname);
+  if (!format) throw new Error('Link to an .epub, .pdf or .txt file, or an archive.org item');
+  return {format, name: decodeURIComponent(u.pathname.split('/').pop()), size: 0, url: u.href, saved: false, pos: null, pct: 0};
+}
+async function attachDoc(b) {
+  const v = await ask('Attach an ebook', `<p class="small" style="margin:0">Read along while you listen. Choose an EPUB, PDF or TXT file, or paste a link.</p>
+    <label class="field">File<input id="att-file" type="file" accept=".epub,.pdf,.txt,application/pdf,application/epub+zip,text/plain"></label>
+    <label class="field">or link<input id="att-url" type="text" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="https://archive.org/details/…"></label>`,
+    [{label: 'Cancel', val: null}, {label: 'Attach', cls: 'primary', val: 'ok'}]);
+  if (v !== 'ok') return;
+  const f = $('att-file').files[0], link = $('att-url').value.trim();
+  try {
+    if (f) {
+      if (!isDoc(f)) throw new Error('Choose an EPUB, PDF or TXT file');
+      await DB.delFile(docKey(b.id)); await storeDoc(b, f); await DB.put(b); toast('Ebook attached'); renderAll();
+    } else if (link) {
+      const doc = await docFromLink(link);
+      await DB.delFile(docKey(b.id)); b.doc = doc; b.resume = true; await DB.put(b); renderAll(); download(b);
+    } else toast('Choose a file or paste a link');
+  } catch (e) { toast(e.message, 5000); }
+}
+function openReader(b) {
+  if (!b.doc) return;
+  if (!b.doc.saved) { toast(navigator.onLine ? 'The ebook is still downloading' : 'The ebook isn’t downloaded yet'); if (!jobs.has(b.id)) download(b); return; }
+  window.Reader.open(b);
 }
 
 /* ---------------- discover ---------------- */
@@ -363,16 +450,19 @@ async function addFromArchive(identifier, btn) {
 }
 
 /* ---------------- import ---------------- */
-let impFiles = [];
+let impFiles = [], impDocs = [];
 const isAudio = f => f.type.startsWith('audio/') || /\.(mp3|m4a|m4b|aac|ogg|oga|opus|flac|wav)$/i.test(f.name);
 function setImport(files) {
-  impFiles = [...files].filter(isAudio).sort((a, b) => natural(a.name, b.name));
-  $('imp-list').innerHTML = impFiles.map(f => `<li>${esc(f.name)} <span>· ${fmtBytes(f.size)}</span></li>`).join('');
-  if (impFiles.length && !$('imp-title').value) {
-    const n = impFiles[0].name.replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ');
+  impFiles = [...files].filter(f => isAudio(f) && !isDoc(f)).sort((a, b) => natural(a.name, b.name));
+  impDocs = [...files].filter(isDoc).sort((a, b) => natural(a.name, b.name));
+  $('imp-list').innerHTML = [...impFiles, ...impDocs].map(f => `<li>${esc(f.name)} <span>· ${fmtBytes(f.size)}${isDoc(f) ? ' · ebook' : ''}</span></li>`).join('');
+  const first = impFiles[0] || impDocs[0];
+  if (first && !$('imp-title').value) {
+    const n = first.name.replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ');
     $('imp-title').value = impFiles.length > 1 ? n.replace(/(\s*[-–—.]?\s*(part|chapter|ch|track|disc|cd)?\s*\d+\s*)+$/i, '').trim() || n : n;
   }
-  if ([...files].length && !impFiles.length) toast('Those don’t look like audio files');
+  if (impDocs.length > 1 && !impFiles.length) $('imp-list').insertAdjacentHTML('beforeend', '<li><b>Each ebook will be added as its own book.</b></li>');
+  if ([...files].length && !first) toast('Those don’t look like audio or ebook files');
 }
 function probeDuration(blob) {
   return new Promise(res => {
@@ -387,11 +477,27 @@ function probeDuration(blob) {
 }
 async function importBook(e) {
   e.preventDefault();
-  if (!impFiles.length) { toast('Choose at least one audio file'); return; }
+  if (!impFiles.length && !impDocs.length) { toast('Choose audio or ebook files'); return; }
   const btn = e.submitter || $('import-form').querySelector('button[type=submit]');
   btn.disabled = true;
   try {
-    const id = 'loc:' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    const newId = () => 'loc:' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    const cf = $('imp-cover').files[0];
+    const base = () => ({source: 'import', author: $('imp-author').value.trim(), cover: cf ? cf.slice(0, cf.size, cf.type) : null,
+      tracks: [], got: 0, pos: {t: 0, s: 0}, marks: [], speed: 1, added: Date.now(), played: 0});
+    if (!impFiles.length) { // ebooks only: one book per file
+      const single = impDocs.length === 1;
+      for (const f of impDocs) {
+        btn.textContent = 'Saving…';
+        const b = {...base(), id: newId(), title: (single && $('imp-title').value.trim()) || f.name.replace(/\.[^.]+$/, '').replace(/_/g, ' ')};
+        await storeDoc(b, f); await DB.put(b); library.push(b);
+      }
+      const count = impDocs.length;
+      $('import-form').reset(); impFiles = []; impDocs = []; $('imp-list').innerHTML = '';
+      toast(single ? 'Ebook added' : `${count} ebooks added`);
+      go('library'); return;
+    }
+    const id = newId();
     const tracks = [];
     for (let i = 0; i < impFiles.length; i++) {
       btn.textContent = `Saving ${i + 1} of ${impFiles.length}…`;
@@ -399,11 +505,10 @@ async function importBook(e) {
       await DB.putFile(key(id, i), f.slice(0, f.size, f.type || 'audio/mpeg'));
       tracks.push({title: impFiles.length > 1 ? f.name.replace(/\.[^.]+$/, '').replace(/_/g, ' ') : 'Full book', dur: await probeDuration(f)});
     }
-    const cf = $('imp-cover').files[0];
-    const b = {id, source: 'import', title: $('imp-title').value.trim() || 'Untitled', author: $('imp-author').value.trim(),
-      cover: cf ? cf.slice(0, cf.size, cf.type) : null, tracks, got: tracks.length, pos: {t: 0, s: 0}, marks: [], speed: 1, added: Date.now(), played: 0};
+    const b = {...base(), id, title: $('imp-title').value.trim() || 'Untitled', tracks, got: tracks.length};
+    if (impDocs[0]) await storeDoc(b, impDocs[0]);
     await DB.put(b); library.push(b);
-    $('import-form').reset(); impFiles = []; $('imp-list').innerHTML = '';
+    $('import-form').reset(); impFiles = []; impDocs = []; $('imp-list').innerHTML = '';
     navigator.storage?.persist?.().catch(() => {});
     toast(`Added “${b.title}”`);
     go('library');
@@ -421,8 +526,10 @@ async function addFromUrl(e) {
   const m = u.hostname.endsWith('archive.org') && u.pathname.match(/^\/(?:details|download|metadata)\/([^/]+)/);
   if (m) { const b = await addFromArchive(decodeURIComponent(m[1])); if (b) { $('url-form').reset(); go('library'); } return; }
   const name = decodeURIComponent(u.pathname.split('/').pop() || 'Audiobook').replace(/\.[^.]+$/, '').replace(/[_+]/g, ' ');
+  const fmtDoc = docFormat(u.pathname);
   const b = {id: 'url:' + Date.now().toString(36), source: 'url', title: name, author: u.hostname, cover: null,
-    tracks: [{title: 'Full book', dur: 0, url: u.href}], got: 0, pos: {t: 0, s: 0}, marks: [], speed: 1, added: Date.now(), played: 0};
+    tracks: fmtDoc ? [] : [{title: 'Full book', dur: 0, url: u.href}], got: 0, pos: {t: 0, s: 0}, marks: [], speed: 1, added: Date.now(), played: 0};
+  if (fmtDoc) b.doc = {format: fmtDoc, name: decodeURIComponent(u.pathname.split('/').pop()), size: 0, url: u.href, saved: false, pos: null, pct: 0};
   await DB.put(b); library.push(b);
   $('url-form').reset(); go('library');
   toast('Downloading… (some sites block downloads from other apps)');
@@ -437,6 +544,7 @@ let sleep = {mode: null, at: 0};
 
 let loadSeq = 0;
 async function play(b, open) {
+  if (!b.tracks.length) return openReader(b);
   if (cur?.id === b.id && A.src) { if (open) openPlayer(); if (A.paused) A.play().catch(() => {}); return; }
   if (b.done) { b.done = false; b.pos = {t: 0, s: 0}; }
   if (await loadTrack(b, b.pos?.t || 0, b.pos?.s || 0, true) && open) openPlayer();
@@ -499,6 +607,7 @@ function paintPlayer() {
   $('p-author').textContent = cur.author || '';
   $('p-chapter').textContent = `Chapter ${cur.pos.t + 1} of ${cur.tracks.length}${tr.title ? ' · ' + tr.title : ''}`;
   $('p-speed').textContent = (cur.speed || 1) + '×';
+  $('p-read').hidden = !cur.doc;
   $('p-prev').disabled = false;
   $('p-next').disabled = cur.pos.t >= cur.tracks.length - 1;
   paintPlayIcon(); paintTime();
@@ -638,6 +747,7 @@ $('p-mark').onclick = async () => {
   await save(true); toast(`Bookmarked chapter ${cur.pos.t + 1} at ${fmt(A.currentTime)}`);
   if (!$('p-sheet').hidden) paintSheet();
 };
+$('p-read').onclick = () => cur && openReader(cur);
 $('p-chapters-btn').onclick = () => { const s = $('p-sheet'); s.hidden = !s.hidden; if (!s.hidden) paintSheet(); };
 document.querySelector('.sheet-tabs').addEventListener('click', e => {
   const b = e.target.closest('[data-sheet]'); if (!b) return;
@@ -652,7 +762,7 @@ $('p-sheet').addEventListener('click', async e => {
   if (rm) { cur.marks.splice(+rm.dataset.rm, 1); await save(true); paintSheet(); }
 });
 document.addEventListener('keydown', e => {
-  if (!cur || e.target.closest('input,select,textarea') || !$('dlg').hidden) return;
+  if (!cur || e.target.closest('input,select,textarea') || !$('dlg').hidden || !$('reader').hidden) return;
   if (e.key === ' ') { e.preventDefault(); toggle(); }
   else if (e.key === 'ArrowLeft') skip(-15);
   else if (e.key === 'ArrowRight') skip(30);
@@ -673,6 +783,9 @@ async function storageWarning() {
   $('warn').hidden = false;
 }
 $('warn-x').onclick = () => { $('warn').hidden = true; try { localStorage.setItem('shelf-warned', '1'); } catch {} };
+
+window.Shelf = {DB, docKey, toast, ask, esc, renderAll, audio: A, toggle, current: () => cur,
+  save: b => DB.put(b).catch(() => {}), dropCover: id => { URL.revokeObjectURL(coverUrls.get(id) || ''); coverUrls.delete(id); }};
 
 /* ---------------- start ---------------- */
 (async () => {

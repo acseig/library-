@@ -71,12 +71,12 @@
 
   <!-- IMPORT -->
   <section id="view-import" class="view" hidden>
-    <div class="bar"><h1>Add your own audiobook</h1></div>
+    <div class="bar"><h1>Add your own books</h1></div>
     <form id="import-form" class="card form">
       <label class="drop" id="drop">
-        <input id="imp-files" type="file" accept="audio/*,.m4b,.mp3,.m4a,.ogg,.opus,.aac,.flac,.wav" multiple>
-        <strong>Choose audio files</strong>
-        <span>or drop them here. MP3, M4B, M4A, OGG, FLAC. Several files become chapters, sorted by name.</span>
+        <input id="imp-files" type="file" accept="audio/*,.m4b,.mp3,.m4a,.ogg,.opus,.aac,.flac,.wav,.epub,.pdf,.txt,application/pdf,application/epub+zip,text/plain" multiple>
+        <strong>Choose audio or ebook files</strong>
+        <span>or drop them here. Audio: MP3, M4B, M4A, OGG, FLAC (several files become chapters). Ebooks: EPUB, PDF, TXT. Pick audio and an ebook together to read along while you listen.</span>
       </label>
       <ul id="imp-list" class="filelist"></ul>
       <div class="row2">
@@ -88,7 +88,7 @@
     </form>
     <div class="card form">
       <h2>Add from a link</h2>
-      <p class="small">A direct link to an audio file, or an Internet Archive item page such as archive.org/details/…</p>
+      <p class="small">A direct link to an audio, EPUB, PDF or TXT file, or an Internet Archive item page such as archive.org/details/… (items with no audio come in as ebooks).</p>
       <form id="url-form" class="tools">
         <input id="url-in" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://archive.org/details/…" aria-label="Audio or archive.org link" required>
         <button class="btn" type="submit">Fetch</button>
@@ -136,6 +136,7 @@
       <button id="p-speed" class="chip">1×</button>
       <button id="p-sleep" class="chip">Sleep</button>
       <button id="p-mark" class="chip">Bookmark</button>
+      <button id="p-read" class="chip" hidden>Read</button>
     </div>
   </div>
   <div id="p-sheet" class="sheet" hidden>
@@ -146,6 +147,28 @@
     <ol id="p-chapters" class="chapters"></ol>
     <ul id="p-marks" class="chapters" hidden></ul>
   </div>
+</div>
+
+<!-- READER -->
+<div id="reader" class="reader" hidden role="dialog" aria-modal="true" aria-label="Reader" data-rtheme="paper">
+  <div class="r-top">
+    <button id="r-close" class="ib" aria-label="Close reader"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2.2"/></svg></button>
+    <b id="r-title"></b>
+    <div class="r-tools">
+      <button id="r-toc" class="chip">Contents</button>
+      <button id="r-smaller" class="chip" aria-label="Smaller text">A−</button>
+      <button id="r-bigger" class="chip" aria-label="Bigger text">A+</button>
+      <button id="r-theme" class="chip" aria-label="Change page colour">Paper</button>
+    </div>
+  </div>
+  <div id="r-body" class="r-body"></div>
+  <div class="r-foot">
+    <button id="r-prev" class="ib" aria-label="Previous page"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2.2"/></svg></button>
+    <span id="r-pos"></span>
+    <button id="r-play" class="ib" aria-label="Play audiobook" hidden></button>
+    <button id="r-next" class="ib" aria-label="Next page"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2"/></svg></button>
+  </div>
+  <div id="r-sheet" class="sheet" hidden><div class="sheet-tabs"><b style="padding:10px 6px">Contents</b></div><ol id="r-toclist" class="chapters"></ol></div>
 </div>
 
 <!-- DIALOG -->
@@ -160,5 +183,6 @@
 
 <audio id="audio" preload="auto"></audio>
 <script src="app.js"></script>
+<script src="reader.js"></script>
 </body>
 </html>
